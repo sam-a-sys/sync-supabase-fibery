@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Supabase → Fibery Sync Monitor</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --border: #2a2e38;
+    --text: #e6e8eb;
+    --muted: #8a8f99;
+    --success: #3ecf8e;
+    --error: #ff5d5d;
+    --skip: #f5a623;
+    --accent: #5b8cff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 32px;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .subtitle { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+    margin-bottom: 24px;
+  }
+  @media (max-width: 800px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+  }
+  .panel h2 {
+    font-size: 14px;
+    margin: 0 0 12px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .status-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+  }
+  .status-success { background: rgba(62,207,142,0.15); color: var(--success); }
+  .status-error { background: rgba(255,93,93,0.15); color: var(--error); }
+  .status-skipped { background: rgba(245,166,35,0.15); color: var(--skip); }
+  .row { margin-bottom: 8px; font-size: 14px; }
+  .row .label { color: var(--muted); margin-right: 6px; }
+  pre {
+    background: #0b0d11;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px;
+    font-size: 12px;
+    overflow-x: auto;
+    max-height: 220px;
+    margin: 8px 0 0;
+  }
+  .history-item {
+    border-bottom: 1px solid var(--border);
+    padding: 10px 0;
+    font-size: 13px;
+  }
+  .history-item:last-child { border-bottom: none; }
+  .history-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .timestamp { color: var(--muted); font-size: 12px; }
+  button {
+    background: var(--accent);
+    color: white;
+    border: none;
+    padding: 9px 16px;
+    border-radius: 6px;
+    font-size: 13px;
+    cursor: pointer;
+    font-weight: 500;
+  }
+  button:hover { opacity: 0.88; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .actions { display: flex; gap: 10px; margin-bottom: 24px; align-items: center; }
+  .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+  .toast {
+    font-size: 13px;
+    color: var(--muted);
+  }
+  details summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--accent);
+    margin-top: 6px;
+  }
+</style>
+</head>
+<body>
+
+<h1>Supabase → Fibery Sync Monitor</h1>
+<div class="subtitle">Idea Collector Buffer — insert-only sync, deduped by Row ID</div>
+
+<div class="actions">
+  <button id="refreshBtn">Refresh now</button>
+  <button id="testBtn">Send test row</button>
+  <button id="connTestBtn">Test connections</button>
+  <span class="toast" id="toast"></span>
+</div>
+
+<div class="grid">
+  <div class="panel">
+    <h2>Last run</h2>
+    <div id="lastRun"><div class="empty">Loading…</div></div>
+  </div>
+  <div class="panel">
+    <h2>Config check</h2>
+    <div class="row"><span class="label">Auto-refresh:</span> every 15s</div>
+    <div class="row"><span class="label">Function:</span> sync-to-fibery</div>
+    <div class="row"><span class="label">Dedupe field:</span> Row ID</div>
+    <div class="row"><span class="label">Mapped fields:</span> Title, Idea, Category, Tags, Other Tags, Row ID</div>
+    <div class="row" style="margin-top:10px; color: var(--muted); font-size:12px;">
+      Use "Send test row" to verify the Netlify → Fibery connection without inserting real data in Supabase.
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Connection test</h2>
+  <div id="connTest"><div class="empty">Click "Test connections" above to check Fibery and the Supabase webhook link.</div></div>
+</div>
+
+<div class="panel">
+  <h2>Run history (last 20)</h2>
+  <div id="history"><div class="empty">Loading…</div></div>
+</div>
+
+<script>
+  const lastRunEl = document.getElementById('lastRun');
+  const historyEl = document.getElementById('history');
+  const toastEl = document.getElementById('toast');
+  const refreshBtn = document.getElementById('refreshBtn');
+  const testBtn = document.getElementById('testBtn');
+
+  function statusBadge(status) {
+    const cls = status === 'success' ? 'status-success'
+      : status === 'skipped' ? 'status-skipped'
+      : 'status-error';
+    return `<span class="status-badge ${cls}">${status}</span>`;
+  }
+
+  function renderEntry(entry, expanded) {
+    const details = Object.entries(entry)
+      .filter(([k]) => !['status', 'timestamp', 'message', 'stage'].includes(k))
+      .reduce((acc, [k, v]) => ({ ...acc, [k]: v }), {});
+
+    return `
+      <div class="history-top">
+        <div>${statusBadge(entry.status)} <strong>${entry.stage || ''}</strong></div>
+        <div class="timestamp">${new Date(entry.timestamp).toLocaleString()}</div>
+      </div>
+      <div>${entry.message || ''}</div>
+      ${Object.keys(details).length ? `
+        <details ${expanded ? 'open' : ''}>
+          <summary>Details</summary>
+          <pre>${JSON.stringify(details, null, 2)}</pre>
+        </details>` : ''}
+    `;
+  }
+
+  async function loadStatus() {
+    try {
+      const res = await fetch('/.netlify/functions/get-status');
+      const data = await res.json();
+
+      if (data.lastRun) {
+        lastRunEl.innerHTML = renderEntry(data.lastRun, true);
+      } else {
+        lastRunEl.innerHTML = '<div class="empty">No runs yet. Insert a row in Supabase, or click "Send test row".</div>';
+      }
+
+      if (data.history && data.history.length) {
+        historyEl.innerHTML = data.history
+          .map(e => `<div class="history-item">${renderEntry(e, false)}</div>`)
+          .join('');
+      } else {
+        historyEl.innerHTML = '<div class="empty">No history yet.</div>';
+      }
+
+      toastEl.textContent = 'Last refreshed: ' + new Date().toLocaleTimeString();
+    } catch (err) {
+      toastEl.textContent = 'Error loading status: ' + err.message;
+    }
+  }
+
+  refreshBtn.addEventListener('click', loadStatus);
+
+  testBtn.addEventListener('click', async () => {
+    testBtn.disabled = true;
+    toastEl.textContent = 'Sending test row…';
+    try {
+      const res = await fetch('/.netlify/functions/test-trigger', { method: 'POST' });
+      const data = await res.json();
+      toastEl.textContent = 'Test row sent — sync function responded with HTTP ' + data.syncFunctionStatus;
+      await loadStatus();
+    } catch (err) {
+      toastEl.textContent = 'Error sending test row: ' + err.message;
+    } finally {
+      testBtn.disabled = false;
+    }
+  });
+
+  const connTestBtn = document.getElementById('connTestBtn');
+  const connTestEl = document.getElementById('connTest');
+
+  connTestBtn.addEventListener('click', async () => {
+    connTestBtn.disabled = true;
+    connTestEl.innerHTML = '<div class="empty">Testing…</div>';
+    toastEl.textContent = 'Running connection test…';
+    try {
+      const res = await fetch('/.netlify/functions/test-connection');
+      const data = await res.json();
+
+      const fiberyBadge = data.fibery.ok ? statusBadge('success') : statusBadge('error');
+      const supabaseBadge = data.supabase.ok ? statusBadge('success') : statusBadge('skipped');
+
+      connTestEl.innerHTML = `
+        <div style="margin-bottom:16px;">
+          <div class="history-top"><div>${fiberyBadge} <strong>Fibery</strong></div></div>
+          <div class="row"><span class="label">Domain:</span> ${data.fibery.domain}</div>
+          <div class="row"><span class="label">Type:</span> ${data.fibery.type}</div>
+          <div class="row"><span class="label">URL reached:</span> ${data.fibery.urlReached}</div>
+          <div class="row">${data.fibery.message}</div>
+          ${data.fibery.rawResponse ? `<details><summary>Raw response</summary><pre>${data.fibery.rawResponse}</pre></details>` : ''}
+        </div>
+        <div>
+          <div class="history-top"><div>${supabaseBadge} <strong>Supabase webhook link</strong></div></div>
+          <div class="row">${data.supabase.message}</div>
+          ${data.supabase.lastReceivedAt ? `<div class="row"><span class="label">Last received:</span> ${new Date(data.supabase.lastReceivedAt).toLocaleString()}</div>` : ''}
+          ${data.supabase.note ? `<div class="row" style="color:var(--muted); font-size:12px;">${data.supabase.note}</div>` : ''}
+        </div>
+      `;
+      toastEl.textContent = 'Connection test complete.';
+    } catch (err) {
+      connTestEl.innerHTML = `<div class="empty">Test failed: ${err.message}</div>`;
+    } finally {
+      connTestBtn.disabled = false;
+    }
+  });
+
+  loadStatus();
+  setInterval(loadStatus, 15000);
+</script>
+
+</body>
+</html>

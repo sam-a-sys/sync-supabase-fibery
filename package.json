@@ -1,0 +1,9 @@
+{
+  "name": "supabase-fibery-sync",
+  "version": "1.0.0",
+  "description": "Insert-only sync from a Supabase table to Fibery, deployed as Netlify Functions, with a debug dashboard.",
+  "private": true,
+  "dependencies": {
+    "@netlify/blobs": "^8.1.0"
+  }
+}
